@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::body::{Body, Bytes};
-use axum::extract::State;
+use axum::extract::{FromRequest, Request, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -70,6 +71,29 @@ impl From<anyhow::Error> for AppError {
     }
 }
 
+/// A JSON body extractor that, like Ollama, does not require a
+/// `Content-Type: application/json` header (axum's `Json` rejects requests
+/// without it, which breaks a bare `curl -d '{...}'`). Malformed JSON is
+/// reported as Ollama's `{ "error": ... }` with 400.
+pub struct AnyJson<T>(pub T);
+
+impl<S, T> FromRequest<S> for AnyJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = Bytes::from_request(req, state)
+            .await
+            .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+        serde_json::from_slice(&bytes)
+            .map(AnyJson)
+            .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")))
+    }
+}
+
 async fn root() -> &'static str {
     "Ogre is running"
 }
@@ -104,7 +128,7 @@ async fn tags(State(st): State<AppState>) -> Response {
 
 async fn show(
     State(st): State<AppState>,
-    Json(req): Json<ShowRequest>,
+    AnyJson(req): AnyJson<ShowRequest>,
 ) -> Result<Response, AppError> {
     let entry = st.store.resolve(&req.model).ok_or_else(|| {
         AppError::new(
@@ -144,7 +168,7 @@ async fn ps(State(st): State<AppState>) -> Response {
 
 async fn generate(
     State(st): State<AppState>,
-    Json(req): Json<GenerateRequest>,
+    AnyJson(req): AnyJson<GenerateRequest>,
 ) -> Result<Response, AppError> {
     let entry = st.store.resolve(&req.model).ok_or_else(|| {
         AppError::new(
@@ -218,7 +242,7 @@ async fn generate(
 
 async fn chat(
     State(st): State<AppState>,
-    Json(req): Json<ChatRequest>,
+    AnyJson(req): AnyJson<ChatRequest>,
 ) -> Result<Response, AppError> {
     let entry = st.store.resolve(&req.model).ok_or_else(|| {
         AppError::new(
@@ -321,7 +345,7 @@ async fn collect_stream(
 
 async fn pull_model(
     State(st): State<AppState>,
-    Json(req): Json<PullRequest>,
+    AnyJson(req): AnyJson<PullRequest>,
 ) -> Result<Response, AppError> {
     let name = req.name.clone().unwrap_or_else(|| file_stem(&req.file));
     let dest = st.store.path_for(&name);
@@ -386,7 +410,7 @@ async fn pull_model(
 
 async fn delete_model(
     State(st): State<AppState>,
-    Json(req): Json<DeleteRequest>,
+    AnyJson(req): AnyJson<DeleteRequest>,
 ) -> Result<Response, AppError> {
     match st.store.remove(&req.model) {
         Ok(true) => Ok(StatusCode::OK.into_response()),

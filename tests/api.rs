@@ -160,3 +160,28 @@ async fn delete_roundtrip() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn accepts_json_without_content_type_header() {
+    // Ollama accepts a bare `curl -d '{...}'` (no Content-Type); so must we.
+    let (state, _tmp) = state_with_models(&[("bare-model.gguf", 9)]);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/show")
+        .body(Body::from(r#"{"model":"bare-model"}"#))
+        .unwrap();
+    let resp = app(state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Malformed JSON → Ollama-style 400 { "error": ... }.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/show")
+        .body(Body::from("{not json"))
+        .unwrap();
+    let resp = app(state).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(v["error"].as_str().unwrap().contains("invalid JSON"));
+}
