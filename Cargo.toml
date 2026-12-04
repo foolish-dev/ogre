@@ -1,10 +1,10 @@
 [package]
-name = "alembic"
+name = "ogre"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "A lean, Ollama-compatible local LLM server in Rust that drives llama.cpp."
-repository = "https://github.com/foolish-dev/alembic"
+repository = "https://github.com/foolish-dev/ogre"
 readme = "README.md"
 
 [dependencies]

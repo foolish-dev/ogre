@@ -70,7 +70,7 @@ impl From<anyhow::Error> for AppError {
 }
 
 async fn root() -> &'static str {
-    "Alembic is running"
+    "Ogre is running"
 }
 
 async fn version(State(st): State<AppState>) -> Response {

@@ -2,7 +2,7 @@
 //!
 //! Each model is served by its own `llama-server` instance bound to a free
 //! loopback port. Instances are spawned on first use, reused afterwards, and
-//! reaped once idle for longer than `keep_alive`. Alembic translates the
+//! reaped once idle for longer than `keep_alive`. Ogre translates the
 //! Ollama API to llama.cpp's OpenAI-compatible endpoints.
 
 use std::collections::HashMap;

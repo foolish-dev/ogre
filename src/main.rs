@@ -1,40 +1,40 @@
-//! Alembic command-line entry point.
+//! Ogre command-line entry point.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use alembic::backend::LlamaBackend;
-use alembic::config::{default_models_dir, Config};
-use alembic::models::{self, ModelStore};
-use alembic::pull;
-use alembic::server::{app, AppState};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use ogre::backend::LlamaBackend;
+use ogre::config::{default_models_dir, Config};
+use ogre::models::{self, ModelStore};
+use ogre::pull;
+use ogre::server::{app, AppState};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser)]
 #[command(
-    name = "alembic",
+    name = "ogre",
     version,
     about = "A lean, Ollama-compatible local LLM server in Rust, powered by llama.cpp"
 )]
 struct Cli {
-    /// Model directory (default: $ALEMBIC_MODELS, else ~/.alembic/models).
-    #[arg(long, env = "ALEMBIC_MODELS", global = true)]
+    /// Model directory (default: $OGRE_MODELS, else ~/.ogre/models).
+    #[arg(long, env = "OGRE_MODELS", global = true)]
     models_dir: Option<PathBuf>,
     /// The llama.cpp server binary used for inference.
     #[arg(
         long,
-        env = "ALEMBIC_LLAMA_SERVER",
+        env = "OGRE_LLAMA_SERVER",
         default_value = "llama-server",
         global = true
     )]
     llama_server: String,
     /// Context window passed to llama-server on load.
-    #[arg(long, env = "ALEMBIC_CTX", default_value_t = 4096, global = true)]
+    #[arg(long, env = "OGRE_CTX", default_value_t = 4096, global = true)]
     ctx_size: u32,
     #[command(subcommand)]
     cmd: Cmd,
@@ -46,10 +46,10 @@ enum Cmd {
     Serve {
         /// Address to bind (loopback by default — do not expose this
         /// unauthenticated server without your own auth/firewall).
-        #[arg(long, env = "ALEMBIC_HOST", default_value = "127.0.0.1")]
+        #[arg(long, env = "OGRE_HOST", default_value = "127.0.0.1")]
         host: String,
         /// Port to bind (NOT 11434, to avoid colliding with Ollama).
-        #[arg(long, env = "ALEMBIC_PORT", default_value_t = 11435)]
+        #[arg(long, env = "OGRE_PORT", default_value_t = 11435)]
         port: u16,
         /// Idle seconds before a loaded model is unloaded.
         #[arg(long, default_value_t = 300)]
@@ -125,7 +125,7 @@ async fn serve(config: Config, store: ModelStore) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "alembic=info".into()),
+                .unwrap_or_else(|_| "ogre=info".into()),
         )
         .init();
 
@@ -155,7 +155,7 @@ async fn serve(config: Config, store: ModelStore) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-    tracing::info!(%addr, models = %config.models_dir.display(), "alembic listening");
+    tracing::info!(%addr, models = %config.models_dir.display(), "ogre listening");
 
     axum::serve(listener, app(state))
         .with_graceful_shutdown(shutdown_signal())

@@ -1,6 +1,6 @@
 //! Tests for Hugging Face URL construction.
 
-use alembic::pull::hf_url;
+use ogre::pull::hf_url;
 
 #[test]
 fn builds_resolve_url() {

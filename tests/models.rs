@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use alembic::models::{self, ModelStore};
+use ogre::models::{self, ModelStore};
 
 fn touch(dir: &std::path::Path, name: &str, bytes: usize) {
     fs::write(dir.join(name), vec![0u8; bytes]).unwrap();

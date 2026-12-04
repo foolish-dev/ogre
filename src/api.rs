@@ -1,7 +1,7 @@
 //! Request/response types for the Ollama-compatible HTTP API.
 //!
 //! Field names mirror the upstream Ollama API so that existing Ollama clients
-//! work unchanged. Fields Alembic does not act on (e.g. `template`, `raw`,
+//! work unchanged. Fields Ogre does not act on (e.g. `template`, `raw`,
 //! `images`, `think`, `tools`) are accepted and ignored rather than rejected.
 
 use serde::{Deserialize, Serialize};
@@ -143,7 +143,7 @@ pub struct PsModel {
 
 /// `POST /api/pull` request.
 ///
-/// This diverges from Ollama's registry-oriented `model` field: Alembic pulls
+/// This diverges from Ollama's registry-oriented `model` field: Ogre pulls
 /// GGUF files directly from Hugging Face, so it takes an explicit `repo` and
 /// `file`.
 #[derive(Debug, Deserialize)]

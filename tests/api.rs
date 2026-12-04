@@ -3,11 +3,11 @@
 use std::fs;
 use std::sync::Arc;
 
-use alembic::backend::LlamaBackend;
-use alembic::models::ModelStore;
-use alembic::server::{app, AppState};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use ogre::backend::LlamaBackend;
+use ogre::models::ModelStore;
+use ogre::server::{app, AppState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -20,7 +20,7 @@ fn state_with_models(files: &[(&str, usize)]) -> (AppState, tempfile::TempDir) {
     let state = AppState {
         store: Arc::new(store),
         // A bogus binary is fine: these tests never reach inference.
-        backend: Arc::new(LlamaBackend::new("alembic-no-such-llama-server", 4096)),
+        backend: Arc::new(LlamaBackend::new("ogre-no-such-llama-server", 4096)),
         http: reqwest::Client::new(),
         version: "9.9.9",
     };
@@ -57,7 +57,7 @@ async fn root_banner() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-    assert_eq!(&bytes[..], b"Alembic is running");
+    assert_eq!(&bytes[..], b"Ogre is running");
 }
 
 #[tokio::test]

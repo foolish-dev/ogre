@@ -2,7 +2,7 @@ MIT License
 
 Copyright (c) 2026 foolish-dev
 
-Alembic is an independent Rust project whose HTTP API is designed to be
+Ogre is an independent Rust project whose HTTP API is designed to be
 compatible with the Ollama API. It is derived in spirit — not in code — from
 Ollama (https://github.com/ollama/ollama), which is distributed under the MIT
 License, Copyright (c) Ollama. The original Ollama copyright notice is retained
