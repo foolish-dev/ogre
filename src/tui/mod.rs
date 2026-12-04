@@ -8,17 +8,23 @@ pub mod client;
 pub mod ui;
 
 use std::io::IsTerminal;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::terminal::{enable_raw_mode, EnterAlternateScreen};
+use ratatui::crossterm::ExecutableCommand;
 use ratatui::DefaultTerminal;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use app::{Action, App, Msg};
 use client::Client;
+
+/// How often the key reader checks whether it is paused.
+const READER_TICK: Duration = Duration::from_millis(50);
 
 /// How often the Models/Running lists re-poll the server.
 const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -38,13 +44,25 @@ pub async fn run(host: &str, port: u16) -> Result<()> {
 async fn event_loop(terminal: &mut DefaultTerminal, client: Client) -> Result<()> {
     let (msg_tx, mut msg_rx) = mpsc::unbounded_channel::<Msg>();
 
-    // crossterm's reader blocks, so it lives on its own thread.
+    // crossterm's reader blocks, so it lives on its own thread. `paused`
+    // stops it touching stdin while a child program (teleia) owns the tty.
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Event>();
-    std::thread::spawn(move || {
-        while let Ok(ev) = event::read() {
-            if ev_tx.send(ev).is_err() {
-                break;
+    let paused = Arc::new(AtomicBool::new(false));
+    let reader_paused = paused.clone();
+    std::thread::spawn(move || loop {
+        if reader_paused.load(Ordering::SeqCst) {
+            std::thread::sleep(READER_TICK);
+            continue;
+        }
+        match event::poll(READER_TICK) {
+            Ok(true) if !reader_paused.load(Ordering::SeqCst) => {
+                let Ok(ev) = event::read() else { break };
+                if ev_tx.send(ev).is_err() {
+                    break;
+                }
             }
+            Ok(_) => {}
+            Err(_) => break,
         }
     });
 
@@ -107,6 +125,25 @@ async fn event_loop(terminal: &mut DefaultTerminal, client: Client) -> Result<()
                     let _ = tx.send(Msg::ChatDone(id, result.map_err(|e| format!("{e:#}"))));
                 }));
             }
+            Action::Teleia(model) => {
+                paused.store(true, Ordering::SeqCst);
+                // Let the reader leave its current poll before teleia starts.
+                tokio::time::sleep(READER_TICK * 2).await;
+                ratatui::restore();
+                let status = teleia_command(client.base(), &model)
+                    .status()
+                    .await
+                    .map_err(|e| match e.kind() {
+                        std::io::ErrorKind::NotFound => "teleia is not on PATH".to_string(),
+                        _ => e.to_string(),
+                    });
+                enable_raw_mode()?;
+                std::io::stdout().execute(EnterAlternateScreen)?;
+                terminal.clear()?;
+                paused.store(false, Ordering::SeqCst);
+                app.teleia_finished(status);
+                refresh.notify_one();
+            }
             Action::CancelChat => {
                 if let Some(task) = chat.take() {
                     task.abort();
@@ -120,6 +157,20 @@ async fn event_loop(terminal: &mut DefaultTerminal, client: Client) -> Result<()
         task.abort();
     }
     Ok(())
+}
+
+/// `teleia` on `model`, aimed at this ogre server's OpenAI-compatible relay.
+/// `--no-pull` because teleia's pull pre-flight is Ollama-only.
+fn teleia_command(base: &str, model: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("teleia");
+    cmd.args([
+        "--model",
+        model,
+        "--base-url",
+        &format!("{base}/v1"),
+        "--no-pull",
+    ]);
+    cmd
 }
 
 /// Fetch models and loaded models now, then every [`POLL_EVERY`] or whenever
@@ -139,5 +190,28 @@ async fn poll(client: Client, tx: mpsc::UnboundedSender<Msg>, refresh: Arc<Notif
             () = tokio::time::sleep(POLL_EVERY) => {}
             () = refresh.notified() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teleia_targets_this_servers_v1_relay() {
+        let cmd = teleia_command("http://127.0.0.1:11435", "qwen-7b");
+        let cmd = cmd.as_std();
+        assert_eq!(cmd.get_program(), "teleia");
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "--model",
+                "qwen-7b",
+                "--base-url",
+                "http://127.0.0.1:11435/v1",
+                "--no-pull"
+            ]
+        );
     }
 }

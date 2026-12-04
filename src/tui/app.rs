@@ -52,6 +52,8 @@ pub enum Action {
         messages: Vec<ChatMessage>,
     },
     CancelChat,
+    /// Hand the terminal to teleia on this model, then come back.
+    Teleia(String),
     Quit,
 }
 
@@ -184,6 +186,11 @@ impl App {
                     self.mode = Mode::PullPrompt;
                 }
             }
+            KeyCode::Char('t') if self.tab == Tab::Models => {
+                if let Some(m) = self.models.get(self.selected) {
+                    return Some(Action::Teleia(m.name.clone()));
+                }
+            }
             KeyCode::Char('d') if self.tab == Tab::Models => {
                 if let Some(m) = self.models.get(self.selected) {
                     self.mode = Mode::ConfirmDelete(m.name.clone());
@@ -311,6 +318,15 @@ impl App {
             .is_some_and(|m| m.role == "assistant" && m.content.is_empty())
         {
             self.transcript.pop();
+        }
+    }
+
+    /// Back from teleia: say how it went.
+    pub fn teleia_finished(&mut self, result: Result<std::process::ExitStatus, String>) {
+        match result {
+            Ok(s) if s.success() => self.info("back from teleia"),
+            Ok(s) => self.error(format!("teleia exited with {s}")),
+            Err(e) => self.error(format!("couldn't start teleia: {e}")),
         }
     }
 
@@ -486,6 +502,20 @@ mod tests {
             Some(Action::Refresh)
         );
         assert!(app.pull.is_none());
+    }
+
+    #[test]
+    fn t_launches_teleia_on_the_selection() {
+        let mut app = with_models(&["a", "b"]);
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('t'))),
+            Some(Action::Teleia("b".into()))
+        );
+        // Not from Chat, where `t` is just a letter.
+        app.tab = Tab::Chat;
+        assert_eq!(app.on_key(key(KeyCode::Char('t'))), None);
+        assert_eq!(app.chat_input, "t");
     }
 
     #[test]

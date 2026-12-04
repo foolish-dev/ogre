@@ -82,9 +82,14 @@ against any ogre server `--host`/`--port` point it at.
 
 | Tab | What it does | Keys |
 | --- | --- | --- |
-| **1 Models** | Installed models with size, quant and params; loaded ones marked. | `↑↓`/`jk` select · `enter` chat · `p` pull · `d` delete · `r` refresh |
+| **1 Models** | Installed models with size, quant and params; loaded ones marked. | `↑↓`/`jk` select · `enter` chat · `t` teleia · `p` pull · `d` delete · `r` refresh |
 | **2 Running** | Models with a live `llama-server` (from `/api/ps`). | `r` refresh |
 | **3 Chat** | Streaming chat with the selected model, kept as a conversation. | `enter` send · `esc` stop · `pgup`/`pgdn` scroll · `ctrl-l` new |
+
+`t` hands the terminal to [teleia](https://github.com/foolish-dev/teleia), the
+coding agent, on the selected model, aimed at this server's `/v1` relay
+(`teleia --model <name> --base-url http://<host>:<port>/v1 --no-pull`). Quit
+teleia to come back to the dashboard. teleia must be on `PATH`.
 
 `p` takes `<hf-repo> <file.gguf> [local-name]` and shows the download as a
 progress bar. `tab`/`shift-tab` switch tabs everywhere; `q` quits outside Chat,
