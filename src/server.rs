@@ -41,6 +41,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/chat", post(chat))
         .route("/api/pull", post(pull_model))
         .route("/api/delete", delete(delete_model))
+        .route("/v1/chat/completions", post(openai_chat))
         .with_state(state)
 }
 
@@ -92,6 +93,46 @@ where
             .map(AnyJson)
             .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")))
     }
+}
+
+/// OpenAI-compatible `POST /v1/chat/completions`, relayed verbatim to the
+/// model's `llama-server` (only `model` is rewritten to the resolved name), so
+/// tool calling and streaming behave exactly as llama.cpp implements them.
+/// Errors use OpenAI's `{ "error": { "message", "type" } }` shape.
+async fn openai_chat(State(st): State<AppState>, body: Bytes) -> Response {
+    let openai_err = |status: StatusCode, msg: String| {
+        (
+            status,
+            Json(json!({ "error": { "message": msg, "type": "invalid_request_error" } })),
+        )
+            .into_response()
+    };
+    let mut req: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return openai_err(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")),
+    };
+    let Some(model) = req.get("model").and_then(|m| m.as_str()).map(str::to_owned) else {
+        return openai_err(StatusCode::BAD_REQUEST, "missing \"model\"".into());
+    };
+    let Some(entry) = st.store.resolve(&model) else {
+        return openai_err(StatusCode::NOT_FOUND, format!("model '{model}' not found"));
+    };
+    req["model"] = json!(entry.name);
+    let proxied = match st
+        .backend
+        .proxy(&entry.name, &entry.path, "/v1/chat/completions", &req)
+        .await
+    {
+        Ok(p) => p,
+        Err(e) => return openai_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    };
+    let status = StatusCode::from_u16(proxied.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut resp = Response::builder().status(status);
+    if let Some(ct) = proxied.content_type() {
+        resp = resp.header(header::CONTENT_TYPE, ct);
+    }
+    resp.body(Body::from_stream(proxied.into_stream()))
+        .unwrap_or_else(|e| openai_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 async fn root() -> &'static str {
@@ -146,6 +187,9 @@ async fn show(
             "quantization_level": models::parse_quant(&entry.name),
         },
         "model_info": {},
+        // The context every llama-server is started with (`-c` / OGRE_CTX), in
+        // Ollama's `PARAMETER` form so clients can size their prompt budget.
+        "parameters": format!("num_ctx {}", st.backend.ctx_size()),
         "size": entry.size,
         "modified_at": rfc3339(entry.modified),
     }))

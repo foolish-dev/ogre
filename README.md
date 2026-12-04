@@ -96,7 +96,15 @@ stream as Ollama-style NDJSON chunks.
 
 Implemented endpoints: `GET /`, `GET /api/version`, `GET /api/tags`,
 `POST /api/show`, `GET /api/ps`, `POST /api/generate`, `POST /api/chat`,
-`POST /api/pull`, `DELETE /api/delete`.
+`POST /api/pull`, `DELETE /api/delete`, and the OpenAI-compatible
+`POST /v1/chat/completions`.
+
+`/v1/chat/completions` is relayed verbatim to the model's `llama-server` (only
+`model` is rewritten to the store name), so tool calling (`tools`,
+`tool_choice`, streamed `tool_calls`) and SSE streaming work exactly as in
+llama.cpp. OpenAI-API agents such as teleia can point their base URL at
+`http://127.0.0.1:11435/v1`. Errors use OpenAI's `{"error": {"message", "type"}}`
+shape. The Ollama-style `/api/chat` does not support tools.
 
 ### Differences from Ollama (by design)
 
@@ -108,7 +116,8 @@ This is a distillation, not a clone. Deliberate simplifications:
 - **`options.num_ctx`** is set when a model loads (`--ctx-size` / `OGRE_CTX`),
   not per request.
 - **`/api/show`** reports the details Ogre can infer from the GGUF (size,
-  quantization, parameter size); it does not synthesize a Modelfile/template.
+  quantization, parameter size) plus `parameters: "num_ctx <OGRE_CTX>"`; it
+  does not synthesize a Modelfile/template.
 - Not implemented: registry push, embeddings, `create`/`copy`, and the Modelfile
   system.
 

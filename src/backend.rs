@@ -78,6 +78,43 @@ impl Drop for Lease {
     }
 }
 
+/// A `llama-server` response being relayed as-is. Keeps the model leased (so
+/// the reaper cannot unload it mid-response) until the body stream is dropped.
+pub struct Proxied {
+    _lease: Lease,
+    response: reqwest::Response,
+}
+
+impl Proxied {
+    /// Upstream status code.
+    pub fn status(&self) -> reqwest::StatusCode {
+        self.response.status()
+    }
+
+    /// Upstream `Content-Type`, if any (`text/event-stream` when streaming).
+    pub fn content_type(&self) -> Option<String> {
+        self.response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    /// The response body as a byte stream; the lease lives as long as it does.
+    pub fn into_stream(
+        self,
+    ) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Send {
+        let Proxied { _lease, response } = self;
+        async_stream::stream! {
+            let _lease = _lease;
+            let mut s = response.bytes_stream();
+            while let Some(chunk) = s.next().await {
+                yield chunk;
+            }
+        }
+    }
+}
+
 /// One item in an inference stream: either a content delta or the final marker
 /// carrying token counts and elapsed time.
 #[derive(Debug, Clone, PartialEq)]
@@ -210,6 +247,39 @@ impl LlamaBackend {
             }
         }
         Err(last_err.unwrap_or_else(|| anyhow!("llama-server failed to start")))
+    }
+
+    /// The `-c` context size every `llama-server` is started with.
+    pub fn ctx_size(&self) -> u32 {
+        self.ctx_size
+    }
+
+    /// Forward an OpenAI-compatible request body verbatim to the model's
+    /// `llama-server` at `path` (e.g. `/v1/chat/completions`). Unlike the
+    /// Ollama routes nothing is translated, so `tools`, `tool_choice` and
+    /// streamed `tool_calls` pass straight through to llama.cpp, which handles
+    /// them with its default Jinja chat templates. The returned [`Proxied`]
+    /// holds the model's lease until its body has been fully consumed.
+    pub async fn proxy(
+        &self,
+        name: &str,
+        model_path: &Path,
+        path: &str,
+        body: &Value,
+    ) -> Result<Proxied> {
+        let lease = self.acquire(name, model_path).await?;
+        let url = format!("http://127.0.0.1:{}{path}", lease.port);
+        let response = self
+            .http
+            .post(&url)
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("forwarding to llama-server at {url}"))?;
+        Ok(Proxied {
+            _lease: lease,
+            response,
+        })
     }
 
     /// Stream a chat completion from `/v1/chat/completions`.
