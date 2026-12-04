@@ -179,3 +179,10 @@ pub struct DeleteRequest {
     #[serde(alias = "name")]
     pub model: String,
 }
+
+/// `POST /api/show` request.
+#[derive(Debug, Deserialize)]
+pub struct ShowRequest {
+    #[serde(alias = "name")]
+    pub model: String,
+}

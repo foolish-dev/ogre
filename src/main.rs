@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use futures_util::StreamExt;
 use ogre::backend::LlamaBackend;
 use ogre::config::{default_models_dir, Config};
 use ogre::models::{self, ModelStore};
 use ogre::pull;
 use ogre::server::{app, AppState};
+use serde_json::{json, Value};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -75,6 +77,17 @@ enum Cmd {
         /// Model name to remove.
         name: String,
     },
+    /// Chat with a model interactively (talks to a running `ogre serve`).
+    Run {
+        /// Model name to chat with.
+        model: String,
+        /// Host of the running server.
+        #[arg(long, env = "OGRE_HOST", default_value = "127.0.0.1")]
+        host: String,
+        /// Port of the running server.
+        #[arg(long, env = "OGRE_PORT", default_value_t = 11435)]
+        port: u16,
+    },
 }
 
 #[tokio::main]
@@ -118,7 +131,87 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Run { model, host, port } => run_cli(&host, port, &model).await,
     }
+}
+
+/// Interactive chat REPL. Streams `/api/chat` from a running server and prints
+/// tokens as they arrive, keeping the conversation history.
+async fn run_cli(host: &str, port: u16, model: &str) -> Result<()> {
+    let base = format!("http://{host}:{port}");
+    let client = reqwest::Client::new();
+    println!("chatting with '{model}' via {base}");
+    println!("type a message and press Enter; Ctrl-D to quit.");
+
+    let mut messages: Vec<Value> = Vec::new();
+    let stdin = std::io::stdin();
+    loop {
+        print!(">>> ");
+        std::io::stdout().flush().ok();
+        let mut line = String::new();
+        if stdin.read_line(&mut line)? == 0 {
+            println!();
+            break; // EOF
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        messages.push(json!({ "role": "user", "content": line }));
+
+        let resp = client
+            .post(format!("{base}/api/chat"))
+            .json(&json!({ "model": model, "messages": messages, "stream": true }))
+            .send()
+            .await;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e} (is `ogre serve` running?)");
+                messages.pop();
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            eprintln!("error: HTTP {status}: {body}");
+            messages.pop();
+            continue;
+        }
+
+        let mut assistant = String::new();
+        let mut stream = resp.bytes_stream();
+        let mut buf: Vec<u8> = Vec::new();
+        'read: while let Some(chunk) = stream.next().await {
+            buf.extend_from_slice(&chunk?);
+            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let raw: Vec<u8> = buf.drain(..=pos).collect();
+                let text = String::from_utf8_lossy(&raw);
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(text) else {
+                    continue;
+                };
+                if let Some(c) = v["message"]["content"].as_str() {
+                    print!("{c}");
+                    std::io::stdout().flush().ok();
+                    assistant.push_str(c);
+                }
+                if let Some(e) = v["error"].as_str() {
+                    eprintln!("\nerror: {e}");
+                }
+                if v["done"].as_bool() == Some(true) {
+                    break 'read;
+                }
+            }
+        }
+        println!();
+        messages.push(json!({ "role": "assistant", "content": assistant }));
+    }
+    Ok(())
 }
 
 async fn serve(config: Config, store: ModelStore) -> Result<()> {

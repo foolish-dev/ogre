@@ -79,24 +79,32 @@ curl $BASE/api/generate -d '{
 }'
 ```
 
+Streaming works token-by-token: with `"stream": true` (the default), chat and
+generate proxy llama.cpp's SSE stream as Ollama-style NDJSON chunks.
+
 Implemented endpoints: `GET /`, `GET /api/version`, `GET /api/tags`,
-`GET /api/ps`, `POST /api/generate`, `POST /api/chat`, `POST /api/pull`,
-`DELETE /api/delete`.
+`POST /api/show`, `GET /api/ps`, `POST /api/generate`, `POST /api/chat`,
+`POST /api/pull`, `DELETE /api/delete`.
+
+Interactive chat from the CLI (talks to a running server):
+
+```bash
+ogre run qwen2.5-7b-instruct-q4_k_m
+```
 
 ### Differences from Ollama (by design)
 
 This is a distillation, not a clone. Deliberate simplifications:
 
-- **Inference is non-streamed internally.** With `"stream": true` (the default),
-  Ogre returns the full content in one chunk followed by the final `done`
-  chunk — accumulating clients work; you just don't get token-by-token output.
 - **`/api/pull` is Hugging-Face-native.** It takes explicit `repo` and `file`
   fields (not Ollama's registry `model` name), since Ogre pulls GGUF files
   straight from Hugging Face.
 - **`options.num_ctx`** is set when a model loads (`--ctx-size` /
   `OGRE_CTX`), not per request.
-- Not implemented: registry push, embeddings, `create`/`copy`/`show`, and the
-  model Modelfile system.
+- **`/api/show`** reports the details Ogre can infer from the GGUF (size,
+  quantization, parameter size); it does not synthesize a Modelfile/template.
+- Not implemented: registry push, embeddings, `create`/`copy`, and the model
+  Modelfile system.
 
 > **Security.** The API runs inference with no authentication and can spawn
 > processes and download files. Keep it bound to loopback. Binding a routable

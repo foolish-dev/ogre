@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::api::*;
-use crate::backend::{Completion, LlamaBackend};
+use crate::backend::{LlamaBackend, StreamItem};
 use crate::models::{self, ModelStore};
 use crate::pull;
 
@@ -34,6 +34,7 @@ pub fn app(state: AppState) -> Router {
         .route("/", get(root))
         .route("/api/version", get(version))
         .route("/api/tags", get(tags))
+        .route("/api/show", post(show))
         .route("/api/ps", get(ps))
         .route("/api/generate", post(generate))
         .route("/api/chat", post(chat))
@@ -101,6 +102,32 @@ async fn tags(State(st): State<AppState>) -> Response {
     Json(TagsResponse { models }).into_response()
 }
 
+async fn show(
+    State(st): State<AppState>,
+    Json(req): Json<ShowRequest>,
+) -> Result<Response, AppError> {
+    let entry = st.store.resolve(&req.model).ok_or_else(|| {
+        AppError::new(
+            StatusCode::NOT_FOUND,
+            format!("model '{}' not found", req.model),
+        )
+    })?;
+    Ok(Json(json!({
+        "details": {
+            "parent_model": "",
+            "format": "gguf",
+            "family": "",
+            "families": [],
+            "parameter_size": models::parse_parameter_size(&entry.name),
+            "quantization_level": models::parse_quant(&entry.name),
+        },
+        "model_info": {},
+        "size": entry.size,
+        "modified_at": rfc3339(entry.modified),
+    }))
+    .into_response())
+}
+
 async fn ps(State(st): State<AppState>) -> Response {
     let models = st
         .backend
@@ -129,42 +156,64 @@ async fn generate(
         Some(s) if !s.is_empty() => format!("{s}\n\n{}", req.prompt),
         _ => req.prompt.clone(),
     };
-    let c = st
+    let rx = st
         .backend
-        .generate(&entry.name, &entry.path, &prompt, &req.options, &req.format)
+        .generate_stream(&entry.name, &entry.path, &prompt, &req.options, &req.format)
         .await?;
-    let created = now_rfc3339();
-    let final_obj = GenerateResponse {
-        model: req.model.clone(),
-        created_at: created.clone(),
-        response: if req.stream {
-            String::new()
-        } else {
-            c.content.clone()
-        },
-        done: true,
-        done_reason: Some("stop".into()),
-        total_duration: Some(ns(&c)),
-        prompt_eval_count: c.prompt_tokens,
-        eval_count: c.eval_tokens,
-        eval_duration: Some(ns(&c)),
-    };
-    if req.stream {
-        let chunk = GenerateResponse {
-            model: req.model,
-            created_at: created,
-            response: c.content,
-            done: false,
-            done_reason: None,
-            total_duration: None,
-            prompt_eval_count: None,
-            eval_count: None,
-            eval_duration: None,
-        };
-        Ok(ndjson(vec![to_line(&chunk), to_line(&final_obj)]))
-    } else {
-        Ok(Json(final_obj).into_response())
+    let model = req.model;
+
+    if !req.stream {
+        let (content, pt, et, dur) = collect_stream(rx).await?;
+        return Ok(Json(GenerateResponse {
+            model,
+            created_at: now_rfc3339(),
+            response: content,
+            done: true,
+            done_reason: Some("stop".into()),
+            total_duration: Some(dur),
+            prompt_eval_count: pt,
+            eval_count: et,
+            eval_duration: Some(dur),
+        })
+        .into_response());
     }
+
+    let created = now_rfc3339();
+    let body = async_stream::stream! {
+        let mut rx = rx;
+        while let Some(item) = rx.recv().await {
+            let line = match item {
+                Ok(StreamItem::Delta(content)) => to_line(&GenerateResponse {
+                    model: model.clone(),
+                    created_at: created.clone(),
+                    response: content,
+                    done: false,
+                    done_reason: None,
+                    total_duration: None,
+                    prompt_eval_count: None,
+                    eval_count: None,
+                    eval_duration: None,
+                }),
+                Ok(StreamItem::Done { prompt_tokens, eval_tokens, elapsed }) => {
+                    let dur = ns_dur(elapsed);
+                    to_line(&GenerateResponse {
+                        model: model.clone(),
+                        created_at: created.clone(),
+                        response: String::new(),
+                        done: true,
+                        done_reason: Some("stop".into()),
+                        total_duration: Some(dur),
+                        prompt_eval_count: prompt_tokens,
+                        eval_count: eval_tokens,
+                        eval_duration: Some(dur),
+                    })
+                }
+                Err(e) => to_line(&json!({ "error": e })),
+            };
+            yield Ok::<_, std::io::Error>(Bytes::from(line));
+        }
+    };
+    Ok(ndjson_stream(body))
 }
 
 async fn chat(
@@ -177,9 +226,9 @@ async fn chat(
             format!("model '{}' not found", req.model),
         )
     })?;
-    let c = st
+    let rx = st
         .backend
-        .chat(
+        .chat_stream(
             &entry.name,
             &entry.path,
             &req.messages,
@@ -187,44 +236,87 @@ async fn chat(
             &req.format,
         )
         .await?;
-    let created = now_rfc3339();
-    let final_obj = ChatResponse {
-        model: req.model.clone(),
-        created_at: created.clone(),
-        message: Message {
-            role: "assistant".into(),
-            content: if req.stream {
-                String::new()
-            } else {
-                c.content.clone()
-            },
-        },
-        done: true,
-        done_reason: Some("stop".into()),
-        total_duration: Some(ns(&c)),
-        prompt_eval_count: c.prompt_tokens,
-        eval_count: c.eval_tokens,
-        eval_duration: Some(ns(&c)),
-    };
-    if req.stream {
-        let chunk = ChatResponse {
-            model: req.model,
-            created_at: created,
+    let model = req.model;
+
+    if !req.stream {
+        let (content, pt, et, dur) = collect_stream(rx).await?;
+        return Ok(Json(ChatResponse {
+            model,
+            created_at: now_rfc3339(),
             message: Message {
                 role: "assistant".into(),
-                content: c.content,
+                content,
             },
-            done: false,
-            done_reason: None,
-            total_duration: None,
-            prompt_eval_count: None,
-            eval_count: None,
-            eval_duration: None,
-        };
-        Ok(ndjson(vec![to_line(&chunk), to_line(&final_obj)]))
-    } else {
-        Ok(Json(final_obj).into_response())
+            done: true,
+            done_reason: Some("stop".into()),
+            total_duration: Some(dur),
+            prompt_eval_count: pt,
+            eval_count: et,
+            eval_duration: Some(dur),
+        })
+        .into_response());
     }
+
+    let created = now_rfc3339();
+    let body = async_stream::stream! {
+        let mut rx = rx;
+        while let Some(item) = rx.recv().await {
+            let line = match item {
+                Ok(StreamItem::Delta(content)) => to_line(&ChatResponse {
+                    model: model.clone(),
+                    created_at: created.clone(),
+                    message: Message { role: "assistant".into(), content },
+                    done: false,
+                    done_reason: None,
+                    total_duration: None,
+                    prompt_eval_count: None,
+                    eval_count: None,
+                    eval_duration: None,
+                }),
+                Ok(StreamItem::Done { prompt_tokens, eval_tokens, elapsed }) => {
+                    let dur = ns_dur(elapsed);
+                    to_line(&ChatResponse {
+                        model: model.clone(),
+                        created_at: created.clone(),
+                        message: Message { role: "assistant".into(), content: String::new() },
+                        done: true,
+                        done_reason: Some("stop".into()),
+                        total_duration: Some(dur),
+                        prompt_eval_count: prompt_tokens,
+                        eval_count: eval_tokens,
+                        eval_duration: Some(dur),
+                    })
+                }
+                Err(e) => to_line(&json!({ "error": e })),
+            };
+            yield Ok::<_, std::io::Error>(Bytes::from(line));
+        }
+    };
+    Ok(ndjson_stream(body))
+}
+
+/// Drain an inference stream to a single buffered result (content, prompt
+/// tokens, eval tokens, total nanoseconds) for a non-streaming response.
+async fn collect_stream(
+    mut rx: crate::backend::InferStream,
+) -> Result<(String, Option<u64>, Option<u64>, u64), AppError> {
+    let mut content = String::new();
+    let (mut pt, mut et, mut dur) = (None, None, 0u64);
+    while let Some(item) = rx.recv().await {
+        match item.map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, e))? {
+            StreamItem::Delta(d) => content.push_str(&d),
+            StreamItem::Done {
+                prompt_tokens,
+                eval_tokens,
+                elapsed,
+            } => {
+                pt = prompt_tokens;
+                et = eval_tokens;
+                dur = ns_dur(elapsed);
+            }
+        }
+    }
+    Ok((content, pt, et, dur))
 }
 
 async fn pull_model(
@@ -311,8 +403,8 @@ async fn delete_model(
 
 // --- helpers ---
 
-fn ns(c: &Completion) -> u64 {
-    c.elapsed.as_nanos().min(u64::MAX as u128) as u64
+fn ns_dur(d: std::time::Duration) -> u64 {
+    d.as_nanos().min(u64::MAX as u128) as u64
 }
 
 fn now_rfc3339() -> String {
@@ -337,12 +429,11 @@ fn to_line<T: Serialize>(v: &T) -> String {
     s
 }
 
-fn ndjson(lines: Vec<String>) -> Response {
-    let stream = futures_util::stream::iter(
-        lines
-            .into_iter()
-            .map(|l| Ok::<_, std::io::Error>(Bytes::from(l))),
-    );
+/// Wrap a byte stream as an `application/x-ndjson` streaming response.
+fn ndjson_stream<S>(stream: S) -> Response
+where
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+{
     (
         [(header::CONTENT_TYPE, "application/x-ndjson")],
         Body::from_stream(stream),

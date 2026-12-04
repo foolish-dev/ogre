@@ -93,6 +93,25 @@ async fn ps_empty_when_nothing_loaded() {
 }
 
 #[tokio::test]
+async fn show_returns_details_or_404() {
+    let (state, _tmp) = state_with_models(&[("llama-3.2-3b-instruct-q4_k_m.gguf", 55)]);
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/api/show",
+        Some(json!({ "model": "llama-3.2-3b-instruct-q4_k_m" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["details"]["quantization_level"], "Q4_K_M");
+    assert_eq!(body["details"]["parameter_size"], "3B");
+    assert_eq!(body["size"], 55);
+
+    let (status, _) = call(state, "POST", "/api/show", Some(json!({ "name": "ghost" }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn generate_unknown_model_404() {
     let (state, _tmp) = state_with_models(&[]);
     let (status, body) = call(

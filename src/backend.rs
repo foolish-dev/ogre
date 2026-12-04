@@ -21,6 +21,7 @@ use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
@@ -77,13 +78,20 @@ impl Drop for Lease {
     }
 }
 
-/// The result of one (non-streaming) completion.
-pub struct Completion {
-    pub content: String,
-    pub prompt_tokens: Option<u64>,
-    pub eval_tokens: Option<u64>,
-    pub elapsed: Duration,
+/// One item in an inference stream: either a content delta or the final marker
+/// carrying token counts and elapsed time.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamItem {
+    Delta(String),
+    Done {
+        prompt_tokens: Option<u64>,
+        eval_tokens: Option<u64>,
+        elapsed: Duration,
+    },
 }
+
+/// A receiver of stream items; `Err` carries a backend error message.
+pub type InferStream = tokio::sync::mpsc::Receiver<Result<StreamItem, String>>;
 
 /// Manages `llama-server` subprocesses and forwards inference to them.
 pub struct LlamaBackend {
@@ -204,71 +212,107 @@ impl LlamaBackend {
         Err(last_err.unwrap_or_else(|| anyhow!("llama-server failed to start")))
     }
 
-    /// Run a chat completion via `/v1/chat/completions`.
-    pub async fn chat(
+    /// Stream a chat completion from `/v1/chat/completions`.
+    pub async fn chat_stream(
         &self,
         name: &str,
         model_path: &Path,
         messages: &[Message],
         opt: &Options,
         format: &Option<Value>,
-    ) -> Result<Completion> {
+    ) -> Result<InferStream> {
         let lease = self.acquire(name, model_path).await?;
-        let mut body = json!({ "messages": messages, "stream": false });
+        let mut body = json!({ "messages": messages, "stream": true, "stream_options": { "include_usage": true } });
         apply_options(&mut body, opt);
         apply_format(&mut body, format);
         let url = format!("http://127.0.0.1:{}/v1/chat/completions", lease.port);
-        let start = Instant::now();
-        let v: Value = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(Completion {
-            content: v["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .to_string(),
-            prompt_tokens: v["usage"]["prompt_tokens"].as_u64(),
-            eval_tokens: v["usage"]["completion_tokens"].as_u64(),
-            elapsed: start.elapsed(),
-        })
+        Ok(self.open_stream(lease, url, body, true))
     }
 
-    /// Run a raw completion via `/v1/completions`.
-    pub async fn generate(
+    /// Stream a raw completion from `/v1/completions`.
+    pub async fn generate_stream(
         &self,
         name: &str,
         model_path: &Path,
         prompt: &str,
         opt: &Options,
         format: &Option<Value>,
-    ) -> Result<Completion> {
+    ) -> Result<InferStream> {
         let lease = self.acquire(name, model_path).await?;
-        let mut body = json!({ "prompt": prompt, "stream": false });
+        let mut body = json!({ "prompt": prompt, "stream": true, "stream_options": { "include_usage": true } });
         apply_options(&mut body, opt);
         apply_format(&mut body, format);
         let url = format!("http://127.0.0.1:{}/v1/completions", lease.port);
-        let start = Instant::now();
-        let v: Value = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(Completion {
-            content: v["choices"][0]["text"].as_str().unwrap_or("").to_string(),
-            prompt_tokens: v["usage"]["prompt_tokens"].as_u64(),
-            eval_tokens: v["usage"]["completion_tokens"].as_u64(),
-            elapsed: start.elapsed(),
-        })
+        Ok(self.open_stream(lease, url, body, false))
+    }
+
+    /// Drive the SSE request on a background task and forward decoded items over
+    /// a channel. The `lease` is held for the whole stream, so the model stays
+    /// loaded and unreapable until the response ends (or the client hangs up,
+    /// which drops the receiver and ends the task).
+    fn open_stream(&self, lease: Lease, url: String, body: Value, chat: bool) -> InferStream {
+        let http = self.http.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        tokio::spawn(async move {
+            let _lease = lease;
+            let start = Instant::now();
+            let resp = match http.post(&url).json(&body).send().await {
+                Ok(r) => match r.error_for_status() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = tx.send(Err(e.to_string())).await;
+                        return;
+                    }
+                },
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string())).await;
+                    return;
+                }
+            };
+
+            let mut stream = resp.bytes_stream();
+            let mut buf: Vec<u8> = Vec::new();
+            let mut prompt_tokens = None;
+            let mut eval_tokens = None;
+            while let Some(chunk) = stream.next().await {
+                let bytes = match chunk {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let _ = tx.send(Err(e.to_string())).await;
+                        return;
+                    }
+                };
+                buf.extend_from_slice(&bytes);
+                // Emit every complete line; keep the trailing partial in `buf`.
+                while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    let line: Vec<u8> = buf.drain(..=pos).collect();
+                    let line = String::from_utf8_lossy(&line);
+                    let Some(payload) = line.trim().strip_prefix("data:") else {
+                        continue;
+                    };
+                    let Some(ev) = parse_sse_payload(payload.trim(), chat) else {
+                        continue;
+                    };
+                    prompt_tokens = ev.prompt_tokens.or(prompt_tokens);
+                    eval_tokens = ev.eval_tokens.or(eval_tokens);
+                    if let Some(content) = ev.content {
+                        if !content.is_empty()
+                            && tx.send(Ok(StreamItem::Delta(content))).await.is_err()
+                        {
+                            return; // receiver gone (client disconnected)
+                        }
+                    }
+                }
+            }
+            let _ = tx
+                .send(Ok(StreamItem::Done {
+                    prompt_tokens,
+                    eval_tokens,
+                    elapsed: start.elapsed(),
+                }))
+                .await;
+        });
+        rx
     }
 
     /// Names of currently-loaded models.
@@ -365,6 +409,35 @@ fn apply_format(body: &mut Value, format: &Option<Value>) {
     }
 }
 
+/// One decoded SSE `data:` payload from llama.cpp's OpenAI stream.
+struct SsePayload {
+    content: Option<String>,
+    prompt_tokens: Option<u64>,
+    eval_tokens: Option<u64>,
+}
+
+/// Parse an SSE `data:` payload (the text after `data:`) into a [`SsePayload`].
+/// Returns `None` for the `[DONE]` sentinel or anything that is not JSON.
+/// `chat` selects the chat delta shape (`choices[0].delta.content`) vs. the
+/// completion shape (`choices[0].text`).
+fn parse_sse_payload(payload: &str, chat: bool) -> Option<SsePayload> {
+    if payload == "[DONE]" {
+        return None;
+    }
+    let v: Value = serde_json::from_str(payload).ok()?;
+    let content = if chat {
+        v["choices"][0]["delta"]["content"].as_str()
+    } else {
+        v["choices"][0]["text"].as_str()
+    }
+    .map(str::to_string);
+    Some(SsePayload {
+        content,
+        prompt_tokens: v["usage"]["prompt_tokens"].as_u64(),
+        eval_tokens: v["usage"]["completion_tokens"].as_u64(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +470,27 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .expect("spawn sleep")
+    }
+
+    #[test]
+    fn sse_chat_delta_and_usage() {
+        let d = parse_sse_payload(r#"{"choices":[{"delta":{"content":"Hel"}}]}"#, true).unwrap();
+        assert_eq!(d.content.as_deref(), Some("Hel"));
+        let u = parse_sse_payload(
+            r#"{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(u.prompt_tokens, Some(7));
+        assert_eq!(u.eval_tokens, Some(3));
+    }
+
+    #[test]
+    fn sse_completion_text_and_sentinels() {
+        let d = parse_sse_payload(r#"{"choices":[{"text":"wo"}]}"#, false).unwrap();
+        assert_eq!(d.content.as_deref(), Some("wo"));
+        assert!(parse_sse_payload("[DONE]", true).is_none());
+        assert!(parse_sse_payload("not json", true).is_none());
     }
 
     #[test]
