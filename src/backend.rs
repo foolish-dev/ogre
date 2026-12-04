@@ -363,6 +363,22 @@ impl LlamaBackend {
             }
         }
     }
+
+    /// Kill and reap every running `llama-server`. Call on shutdown so children
+    /// are not orphaned when the process exits (e.g. on SIGTERM from systemd,
+    /// where destructors/`kill_on_drop` would not run).
+    pub async fn shutdown(&self) {
+        let slots: Vec<Arc<Slot>> = {
+            let slots = self.slots.lock().await;
+            slots.values().cloned().collect()
+        };
+        for slot in slots {
+            if let Some(mut inst) = slot.inst.lock().await.take() {
+                let _ = inst.child.start_kill();
+                let _ = inst.child.wait().await;
+            }
+        }
+    }
 }
 
 /// A model may be unloaded only when it has no in-flight requests and has been
@@ -548,6 +564,16 @@ mod tests {
             is_loaded(&be, "loading").await,
             "a locked (busy/loading) slot must be skipped by the reaper"
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_kills_all_backends() {
+        let be = LlamaBackend::new("unused", 4096);
+        insert_fake(&be, "a", stand_in_child(), 1, Duration::from_secs(1)).await;
+        insert_fake(&be, "b", stand_in_child(), 2, Duration::from_secs(1)).await;
+        be.shutdown().await;
+        assert!(!is_loaded(&be, "a").await);
+        assert!(!is_loaded(&be, "b").await);
     }
 
     #[tokio::test]

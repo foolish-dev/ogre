@@ -239,7 +239,7 @@ async fn serve(config: Config, store: ModelStore) -> Result<()> {
 
     let state = AppState {
         store: Arc::new(store),
-        backend,
+        backend: backend.clone(),
         http: reqwest::Client::new(),
         version: VERSION,
     };
@@ -254,11 +254,36 @@ async fn serve(config: Config, store: ModelStore) -> Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("server error")?;
+
+    // Explicitly kill every spawned llama-server. Relying on kill_on_drop is
+    // not enough: a signal-triggered exit may not run destructors, and SIGTERM
+    // (how systemd stops the service) would otherwise orphan the children.
+    tracing::info!("shutting down; stopping model backends");
+    backend.shutdown().await;
     Ok(())
 }
 
+/// Resolve when the process is asked to stop: Ctrl-C (SIGINT) or SIGTERM.
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
 }
 
 async fn pull_cli(
