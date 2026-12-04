@@ -35,24 +35,33 @@ where
         return Err(anyhow!("download failed: HTTP {} for {url}", resp.status()));
     }
     let total = resp.content_length();
-
     let part = dest.with_extension("gguf.part");
-    let mut file = tokio::fs::File::create(&part)
-        .await
-        .with_context(|| format!("creating {}", part.display()))?;
 
-    let mut completed: u64 = 0;
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("reading download stream")?;
-        file.write_all(&chunk).await.context("writing model file")?;
-        completed += chunk.len() as u64;
-        on_progress(total, completed);
+    // Stream to a `.part` sidecar; on any failure remove it so a flaky pull
+    // never leaves a partial file behind.
+    let outcome = async {
+        let mut file = tokio::fs::File::create(&part)
+            .await
+            .with_context(|| format!("creating {}", part.display()))?;
+        let mut completed: u64 = 0;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.context("reading download stream")?;
+            file.write_all(&chunk).await.context("writing model file")?;
+            completed += chunk.len() as u64;
+            on_progress(total, completed);
+        }
+        file.flush().await?;
+        drop(file);
+        tokio::fs::rename(&part, dest)
+            .await
+            .with_context(|| format!("finalizing {}", dest.display()))?;
+        Ok::<(), anyhow::Error>(())
     }
-    file.flush().await?;
-    drop(file);
-    tokio::fs::rename(&part, dest)
-        .await
-        .with_context(|| format!("finalizing {}", dest.display()))?;
-    Ok(())
+    .await;
+
+    if outcome.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
+    }
+    outcome
 }

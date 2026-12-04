@@ -72,9 +72,17 @@ impl ModelStore {
     }
 
     /// Resolve a model name (with or without a `:tag` suffix) to its entry.
+    ///
+    /// Matches the raw base name (so a file placed in the store by hand resolves
+    /// by its exact stem) or the sanitized base name (so a name that `pull`
+    /// rewrote on disk — e.g. a space or `/` became `_` — still resolves by the
+    /// name the caller asked to pull).
     pub fn resolve(&self, name: &str) -> Option<Entry> {
-        let want = strip_tag(name);
-        self.list().into_iter().find(|e| e.name == want)
+        let base = strip_tag(name);
+        let sanitized = sanitize(name);
+        self.list()
+            .into_iter()
+            .find(|e| e.name == base || e.name == sanitized)
     }
 
     /// Delete a model. Returns `false` if it was not installed.

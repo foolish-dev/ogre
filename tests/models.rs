@@ -32,6 +32,23 @@ fn resolve_ignores_latest_tag() {
 }
 
 #[test]
+fn resolve_matches_sanitized_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    // `pull --name "my model"` stores it sanitized as my_model.gguf.
+    touch(tmp.path(), "my_model.gguf", 7);
+    let store = ModelStore::new(tmp.path()).unwrap();
+    assert!(
+        store.resolve("my model").is_some(),
+        "sanitized name resolves"
+    );
+    assert!(store.resolve("my_model").is_some(), "exact stem resolves");
+    assert!(
+        store.resolve("my model:latest").is_some(),
+        "sanitized name with a tag resolves"
+    );
+}
+
+#[test]
 fn remove_reports_presence() {
     let tmp = tempfile::tempdir().unwrap();
     touch(tmp.path(), "gone.gguf", 1);

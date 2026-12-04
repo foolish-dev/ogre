@@ -301,7 +301,13 @@ impl LlamaBackend {
             if !should_reap(slot.active.load(Ordering::SeqCst), slot.idle(), ttl) {
                 continue;
             }
-            let mut guard = slot.inst.lock().await;
+            // `try_lock`, never `lock().await`: a slot we cannot lock is being
+            // (re)spawned or is otherwise busy, so it must not be reaped — and
+            // blocking here would stall the whole reap pass behind an
+            // in-progress model load (up to the 180s health-wait).
+            let Ok(mut guard) = slot.inst.try_lock() else {
+                continue;
+            };
             // Re-check under the slot lock so we never race a just-started
             // request (which claims `active` while holding this same lock).
             if !should_reap(slot.active.load(Ordering::SeqCst), slot.idle(), ttl) {
@@ -419,6 +425,34 @@ mod tests {
         assert!(
             !is_loaded(&be, "idle").await,
             "an idle model past keep-alive should be unloaded"
+        );
+    }
+
+    #[tokio::test]
+    async fn reaper_skips_a_slot_that_is_locked() {
+        let be = LlamaBackend::new("unused", 4096);
+        insert_fake(
+            &be,
+            "loading",
+            stand_in_child(),
+            9,
+            Duration::from_secs(600),
+        )
+        .await;
+        let slot = be.slots.lock().await.get("loading").unwrap().clone();
+        // Simulate an in-progress (re)spawn: the slot's inst lock is held.
+        let held = slot.inst.lock().await;
+        // Must return promptly via try_lock, not block on the held lock.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            be.reap_idle(Duration::from_secs(300)),
+        )
+        .await
+        .expect("reaper must not block on a locked slot");
+        drop(held);
+        assert!(
+            is_loaded(&be, "loading").await,
+            "a locked (busy/loading) slot must be skipped by the reaper"
         );
     }
 
