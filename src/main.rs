@@ -38,8 +38,9 @@ struct Cli {
     /// Context window passed to llama-server on load.
     #[arg(long, env = "OGRE_CTX", default_value_t = 4096, global = true)]
     ctx_size: u32,
+    /// With no subcommand, ogre opens the TUI dashboard (same as `ogre tui`).
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -77,6 +78,16 @@ enum Cmd {
         /// Model name to remove.
         name: String,
     },
+    /// Open the terminal dashboard: models, pulls, loaded models and chat
+    /// (talks to a running `ogre serve`). The default with no subcommand.
+    Tui {
+        /// Host of the running server.
+        #[arg(long, env = "OGRE_HOST", default_value = "127.0.0.1")]
+        host: String,
+        /// Port of the running server.
+        #[arg(long, env = "OGRE_PORT", default_value_t = 11435)]
+        port: u16,
+    },
     /// Chat with a model interactively (talks to a running `ogre serve`).
     Run {
         /// Model name to chat with.
@@ -97,7 +108,16 @@ async fn main() -> Result<()> {
     let store = ModelStore::new(&models_dir)
         .with_context(|| format!("opening model store at {}", models_dir.display()))?;
 
-    match cli.cmd {
+    // Bare `ogre` opens the TUI, reading the same env vars `ogre tui` does.
+    let cmd = cli.cmd.unwrap_or_else(|| Cmd::Tui {
+        host: std::env::var("OGRE_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
+        port: std::env::var("OGRE_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(11435),
+    });
+
+    match cmd {
         Cmd::Serve {
             host,
             port,
@@ -131,6 +151,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Tui { host, port } => ogre::tui::run(&host, port).await,
         Cmd::Run { model, host, port } => run_cli(&host, port, &model).await,
     }
 }

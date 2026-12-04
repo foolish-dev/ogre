@@ -57,10 +57,14 @@ ogre rm qwen2.5-7b-instruct-q4_k_m
 
 # Serve the Ollama-compatible API
 ogre serve            # 127.0.0.1:11435
+
+# Open the dashboard (in another terminal)
+ogre
 ```
 
 | Subcommand | Purpose |
 | --- | --- |
+| *(none)* / `tui` | Open the terminal dashboard for a running server. |
 | `serve` | Start the HTTP server. |
 | `pull <repo> <file> [--name N] [--revision R]` | Download a GGUF from Hugging Face. `--revision` defaults to `main`. |
 | `list` | List installed models. |
@@ -69,6 +73,23 @@ ogre serve            # 127.0.0.1:11435
 
 Models live in `$OGRE_MODELS` (default `~/.ogre/models`); a model's name is its
 GGUF file stem.
+
+### TUI
+
+`ogre` with no subcommand (or `ogre tui`) opens a [ratatui](https://ratatui.rs)
+dashboard for a running `ogre serve`. It talks only to the HTTP API, so it works
+against any ogre server `--host`/`--port` point it at.
+
+| Tab | What it does | Keys |
+| --- | --- | --- |
+| **1 Models** | Installed models with size, quant and params; loaded ones marked. | `↑↓`/`jk` select · `enter` chat · `p` pull · `d` delete · `r` refresh |
+| **2 Running** | Models with a live `llama-server` (from `/api/ps`). | `r` refresh |
+| **3 Chat** | Streaming chat with the selected model, kept as a conversation. | `enter` send · `esc` stop · `pgup`/`pgdn` scroll · `ctrl-l` new |
+
+`p` takes `<hf-repo> <file.gguf> [local-name]` and shows the download as a
+progress bar. `tab`/`shift-tab` switch tabs everywhere; `q` quits outside Chat,
+`ctrl-c` anywhere. Both lists re-poll every two seconds, and the header shows
+whether the server is reachable.
 
 ### HTTP API
 
@@ -135,8 +156,8 @@ auth/firewall.
 | `--models-dir` | `OGRE_MODELS` | `~/.ogre/models` |
 | `--llama-server` | `OGRE_LLAMA_SERVER` | `llama-server` |
 | `--ctx-size` | `OGRE_CTX` | `4096` |
-| `--host` (serve / run) | `OGRE_HOST` | `127.0.0.1` |
-| `--port` (serve / run) | `OGRE_PORT` | `11435` |
+| `--host` (serve / run / tui) | `OGRE_HOST` | `127.0.0.1` |
+| `--port` (serve / run / tui) | `OGRE_PORT` | `11435` |
 | `--keep-alive` (serve) | — | `300` (seconds) |
 
 `--models-dir`, `--llama-server` and `--ctx-size` are global flags. When no home
