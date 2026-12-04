@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Ogre — Ollama-compatible local LLM server in Rust, powered by llama.cpp" width="820">
+</p>
+
 # Ogre
 
 Ogre is a lean, **Ollama-compatible local LLM server written in Rust**. It

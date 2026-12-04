@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360">
+  <defs>
+    <linearGradient id="club" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#e8212f"/>
+      <stop offset="1" stop-color="#8f0f1c"/>
+    </linearGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b0d10"/>
+      <stop offset="1" stop-color="#121418"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.18" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#b01624" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#b01624" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="360" fill="url(#bg)"/>
+  <rect width="1200" height="360" fill="url(#glow)"/>
+  <rect x="1.5" y="1.5" width="1197" height="357" rx="14" fill="none" stroke="#b01624" stroke-opacity="0.35" stroke-width="2"/>
+
+  <!-- ogre club mark -->
+  <g transform="translate(70,24) scale(0.62)">
+    <path d="M 150 418 Q 240 332 286 252" fill="none" stroke="#c9cfd7" stroke-width="24" stroke-linecap="round"/>
+    <path d="M 150 418 l 42 24" fill="none" stroke="#c9cfd7" stroke-width="20" stroke-linecap="round"/>
+    <path d="M 286 252 C 260 220 262 158 298 130 C 320 112 346 112 350 150 C 352 196 332 238 300 254 C 294 258 290 256 286 252 Z" fill="url(#club)"/>
+    <circle cx="302" cy="134" r="13" fill="url(#club)" stroke="#8f0f1c" stroke-width="2"/>
+    <circle cx="330" cy="126" r="12" fill="url(#club)" stroke="#8f0f1c" stroke-width="2"/>
+    <circle cx="342" cy="156" r="12" fill="url(#club)" stroke="#8f0f1c" stroke-width="2"/>
+    <path d="M 286 252 C 260 220 262 158 298 130 C 320 112 346 112 350 150" fill="none" stroke="#ff5a63" stroke-opacity="0.65" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <!-- wordmark -->
+  <text x="330" y="196" font-family="JetBrainsMono Nerd Font Mono, monospace" font-weight="bold"
+        font-size="128" letter-spacing="6" fill="#eef1f4">OGRE</text>
+  <rect x="334" y="222" width="290" height="5" rx="2.5" fill="#b01624"/>
+  <text x="336" y="268" font-family="JetBrainsMono Nerd Font Mono, monospace" font-weight="normal"
+        font-size="30" letter-spacing="1.5" fill="#9aa2ad">Ollama-compatible local LLM server</text>
+  <text x="336" y="312" font-family="JetBrainsMono Nerd Font Mono, monospace" font-weight="normal"
+        font-size="24" letter-spacing="1" fill="#6b7480">powered by llama.cpp · HTTP API · a Rust distillation</text>
+</svg>
