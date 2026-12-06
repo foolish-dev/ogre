@@ -168,6 +168,21 @@ auth/firewall.
 `--models-dir`, `--llama-server` and `--ctx-size` are global flags. When no home
 directory is known, the model store falls back to `./models`.
 
+### Per-model context
+
+A single large model may need a smaller window than the global `OGRE_CTX` the
+rest of your models (and clients) rely on. Drop a `<model>.json` sidecar next to
+its GGUF in the model store to pin it:
+
+```json
+// ~/.ogre/models/hf.co_FoolDev_Legion-35B-A3B-MONK.json
+{ "ctx_size": 32768 }
+```
+
+Its `llama-server` then loads with that `-c` instead of `OGRE_CTX`, and
+`/api/show` reports the per-model `num_ctx`. Unknown fields are ignored; a
+missing or malformed sidecar falls back to the global default.
+
 ## Development
 
 CI (`.github/workflows/ci.yml`) runs on stable Rust:

@@ -187,9 +187,10 @@ async fn show(
             "quantization_level": models::parse_quant(&entry.name),
         },
         "model_info": {},
-        // The context every llama-server is started with (`-c` / OGRE_CTX), in
+        // The context this model's llama-server is started with (`-c`), in
         // Ollama's `PARAMETER` form so clients can size their prompt budget.
-        "parameters": format!("num_ctx {}", st.backend.ctx_size()),
+        // Honours a per-model `<model>.json` sidecar, else the global OGRE_CTX.
+        "parameters": format!("num_ctx {}", st.backend.ctx_for(&entry.path)),
         "size": entry.size,
         "modified_at": rfc3339(entry.modified),
     }))

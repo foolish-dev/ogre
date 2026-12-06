@@ -130,6 +130,13 @@ pub enum StreamItem {
 /// A receiver of stream items; `Err` carries a backend error message.
 pub type InferStream = tokio::sync::mpsc::Receiver<Result<StreamItem, String>>;
 
+/// Per-model overrides read from a `<model>.json` sidecar next to its GGUF.
+/// Only `ctx_size` is honoured today; unknown fields are ignored.
+#[derive(serde::Deserialize)]
+struct ModelOverride {
+    ctx_size: Option<u32>,
+}
+
 /// Manages `llama-server` subprocesses and forwards inference to them.
 pub struct LlamaBackend {
     bin: String,
@@ -180,7 +187,7 @@ impl LlamaBackend {
         let port = match guard.as_ref() {
             Some(inst) => inst.port,
             None => {
-                let inst = self.spawn(model_path).await?;
+                let inst = self.spawn(model_path, self.ctx_for(model_path)).await?;
                 let port = inst.port;
                 *guard = Some(inst);
                 port
@@ -198,7 +205,7 @@ impl LlamaBackend {
     /// Spawn a `llama-server` and wait for it to become healthy. Retries on a
     /// new port if the process exits immediately (usually a lost port race);
     /// a health-check timeout is fatal and not retried.
-    async fn spawn(&self, model_path: &Path) -> Result<Instance> {
+    async fn spawn(&self, model_path: &Path, ctx: u32) -> Result<Instance> {
         let mut last_err: Option<anyhow::Error> = None;
         for _ in 0..3 {
             let port = Self::free_port().await?;
@@ -210,7 +217,7 @@ impl LlamaBackend {
                 .arg("--port")
                 .arg(port.to_string())
                 .arg("-c")
-                .arg(self.ctx_size.to_string())
+                .arg(ctx.to_string())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true)
@@ -249,9 +256,22 @@ impl LlamaBackend {
         Err(last_err.unwrap_or_else(|| anyhow!("llama-server failed to start")))
     }
 
-    /// The `-c` context size every `llama-server` is started with.
+    /// The global `-c` context size `llama-server` is started with by default.
     pub fn ctx_size(&self) -> u32 {
         self.ctx_size
+    }
+
+    /// The context size for one model: the `ctx_size` in a `<model>.json`
+    /// sidecar next to its GGUF if present and valid, else the global default.
+    /// This lets a model too large to run at the global `OGRE_CTX` (e.g. a 36 GB
+    /// model that OOMs at 262144) be pinned to a smaller window without lowering
+    /// the window every other model — and teleia — relies on.
+    pub fn ctx_for(&self, model_path: &Path) -> u32 {
+        std::fs::read_to_string(model_path.with_extension("json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<ModelOverride>(&s).ok())
+            .and_then(|o| o.ctx_size)
+            .unwrap_or(self.ctx_size)
     }
 
     /// Forward an OpenAI-compatible request body verbatim to the model's
@@ -556,6 +576,26 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .expect("spawn sleep")
+    }
+
+    #[test]
+    fn ctx_for_honours_sidecar_else_global() {
+        let be = LlamaBackend::new("llama-server", 262144);
+        let dir = tempfile::tempdir().unwrap();
+        let gguf = dir.path().join("model.gguf");
+
+        // No sidecar -> the global default.
+        assert_eq!(be.ctx_for(&gguf), 262144);
+
+        // A sidecar with ctx_size -> that value.
+        std::fs::write(dir.path().join("model.json"), r#"{"ctx_size": 32768}"#).unwrap();
+        assert_eq!(be.ctx_for(&gguf), 32768);
+
+        // A sidecar without ctx_size, or malformed, falls back to the global.
+        std::fs::write(dir.path().join("model.json"), r#"{"other": 1}"#).unwrap();
+        assert_eq!(be.ctx_for(&gguf), 262144);
+        std::fs::write(dir.path().join("model.json"), "not json").unwrap();
+        assert_eq!(be.ctx_for(&gguf), 262144);
     }
 
     #[test]
