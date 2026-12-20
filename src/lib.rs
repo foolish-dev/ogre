@@ -8,6 +8,7 @@
 pub mod api;
 pub mod backend;
 pub mod config;
+pub mod launch;
 pub mod models;
 pub mod pull;
 pub mod server;

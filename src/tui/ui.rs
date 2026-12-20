@@ -264,7 +264,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
         (Mode::PullPrompt, _) => "enter pull · esc cancel",
         (Mode::ConfirmDelete(_), _) => "y delete · any other key cancels",
         (_, Tab::Models) => {
-            "↑↓ select · enter chat · t teleia · p pull · d delete · r refresh · tab · q quit"
+            "↑↓ select · enter chat · t teleia · c claude · p pull · d delete · r refresh · tab · q quit"
         }
         (_, Tab::Running) => "r refresh · tab · q quit",
         (_, Tab::Chat) => {

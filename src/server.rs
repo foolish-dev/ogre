@@ -42,6 +42,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/pull", post(pull_model))
         .route("/api/delete", delete(delete_model))
         .route("/v1/chat/completions", post(openai_chat))
+        .route("/v1/messages", post(anthropic_messages))
+        .route("/v1/messages/count_tokens", post(anthropic_count_tokens))
         .with_state(state)
 }
 
@@ -100,31 +102,66 @@ where
 /// tool calling and streaming behave exactly as llama.cpp implements them.
 /// Errors use OpenAI's `{ "error": { "message", "type" } }` shape.
 async fn openai_chat(State(st): State<AppState>, body: Bytes) -> Response {
-    let openai_err = |status: StatusCode, msg: String| {
-        (
-            status,
-            Json(json!({ "error": { "message": msg, "type": "invalid_request_error" } })),
-        )
-            .into_response()
+    relay(&st, &body, "/v1/chat/completions", openai_error).await
+}
+
+/// Anthropic-compatible `POST /v1/messages` (what Claude Code speaks),
+/// relayed verbatim to llama-server's own Messages endpoint the same way.
+/// Errors use Anthropic's `{ "type": "error", "error": { "type", "message" } }`.
+async fn anthropic_messages(State(st): State<AppState>, body: Bytes) -> Response {
+    relay(&st, &body, "/v1/messages", anthropic_error).await
+}
+
+/// Anthropic-compatible `POST /v1/messages/count_tokens`, relayed likewise.
+async fn anthropic_count_tokens(State(st): State<AppState>, body: Bytes) -> Response {
+    relay(&st, &body, "/v1/messages/count_tokens", anthropic_error).await
+}
+
+fn openai_error(status: StatusCode, msg: String) -> Response {
+    (
+        status,
+        Json(json!({ "error": { "message": msg, "type": "invalid_request_error" } })),
+    )
+        .into_response()
+}
+
+fn anthropic_error(status: StatusCode, msg: String) -> Response {
+    let kind = match status {
+        StatusCode::NOT_FOUND => "not_found_error",
+        StatusCode::BAD_REQUEST => "invalid_request_error",
+        _ => "api_error",
     };
-    let mut req: serde_json::Value = match serde_json::from_slice(&body) {
+    (
+        status,
+        Json(json!({ "type": "error", "error": { "type": kind, "message": msg } })),
+    )
+        .into_response()
+}
+
+/// Relay a JSON request naming a `model` to that model's `llama-server` at
+/// `path`, rewriting only `model` to the resolved name, and stream the reply
+/// back with its status and content type. `err` renders ogre's own errors in
+/// the caller's API shape.
+async fn relay(
+    st: &AppState,
+    body: &[u8],
+    path: &str,
+    err: fn(StatusCode, String) -> Response,
+) -> Response {
+    let mut req: serde_json::Value = match serde_json::from_slice(body) {
         Ok(v) => v,
-        Err(e) => return openai_err(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")),
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")),
     };
     let Some(model) = req.get("model").and_then(|m| m.as_str()).map(str::to_owned) else {
-        return openai_err(StatusCode::BAD_REQUEST, "missing \"model\"".into());
+        return err(StatusCode::BAD_REQUEST, "missing \"model\"".into());
     };
     let Some(entry) = st.store.resolve(&model) else {
-        return openai_err(StatusCode::NOT_FOUND, format!("model '{model}' not found"));
+        return err(StatusCode::NOT_FOUND, format!("model '{model}' not found"));
     };
     req["model"] = json!(entry.name);
-    let proxied = match st
-        .backend
-        .proxy(&entry.name, &entry.path, "/v1/chat/completions", &req)
-        .await
-    {
+    let proxied = match st.backend.proxy(&entry.name, &entry.path, path, &req).await {
         Ok(p) => p,
-        Err(e) => return openai_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        Err(e) => return err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     };
     let status = StatusCode::from_u16(proxied.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut resp = Response::builder().status(status);
@@ -132,7 +169,7 @@ async fn openai_chat(State(st): State<AppState>, body: Bytes) -> Response {
         resp = resp.header(header::CONTENT_TYPE, ct);
     }
     resp.body(Body::from_stream(proxied.into_stream()))
-        .unwrap_or_else(|e| openai_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        .unwrap_or_else(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 async fn root() -> &'static str {

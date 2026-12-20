@@ -4,6 +4,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::client::{ChatMessage, Model, Progress};
+use crate::launch::Agent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -52,8 +53,9 @@ pub enum Action {
         messages: Vec<ChatMessage>,
     },
     CancelChat,
-    /// Hand the terminal to teleia on this model, then come back.
-    Teleia(String),
+    /// Hand the terminal to an agent (teleia, Claude Code) on this model,
+    /// then come back.
+    Launch(Agent, String),
     Quit,
 }
 
@@ -186,9 +188,14 @@ impl App {
                     self.mode = Mode::PullPrompt;
                 }
             }
-            KeyCode::Char('t') if self.tab == Tab::Models => {
+            KeyCode::Char(k @ ('t' | 'c')) if self.tab == Tab::Models => {
+                let agent = if k == 't' {
+                    Agent::Teleia
+                } else {
+                    Agent::Claude
+                };
                 if let Some(m) = self.models.get(self.selected) {
-                    return Some(Action::Teleia(m.name.clone()));
+                    return Some(Action::Launch(agent, m.name.clone()));
                 }
             }
             KeyCode::Char('d') if self.tab == Tab::Models => {
@@ -321,12 +328,17 @@ impl App {
         }
     }
 
-    /// Back from teleia: say how it went.
-    pub fn teleia_finished(&mut self, result: Result<std::process::ExitStatus, String>) {
+    /// Back from an agent: say how it went.
+    pub fn launch_finished(
+        &mut self,
+        agent: Agent,
+        result: Result<std::process::ExitStatus, String>,
+    ) {
+        let name = agent.program();
         match result {
-            Ok(s) if s.success() => self.info("back from teleia"),
-            Ok(s) => self.error(format!("teleia exited with {s}")),
-            Err(e) => self.error(format!("couldn't start teleia: {e}")),
+            Ok(s) if s.success() => self.info(format!("back from {name}")),
+            Ok(s) => self.error(format!("{name} exited with {s}")),
+            Err(e) => self.error(format!("couldn't start {name}: {e}")),
         }
     }
 
@@ -510,12 +522,24 @@ mod tests {
         app.on_key(key(KeyCode::Down));
         assert_eq!(
             app.on_key(key(KeyCode::Char('t'))),
-            Some(Action::Teleia("b".into()))
+            Some(Action::Launch(Agent::Teleia, "b".into()))
         );
         // Not from Chat, where `t` is just a letter.
         app.tab = Tab::Chat;
         assert_eq!(app.on_key(key(KeyCode::Char('t'))), None);
         assert_eq!(app.chat_input, "t");
+    }
+
+    #[test]
+    fn c_launches_claude_on_the_selection() {
+        let mut app = with_models(&["a", "b"]);
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('c'))),
+            Some(Action::Launch(Agent::Claude, "a".into()))
+        );
+        // Ctrl-C still quits rather than launching.
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(app.on_key(ctrl_c), Some(Action::Quit));
     }
 
     #[test]

@@ -271,3 +271,47 @@ async fn openai_chat_passes_sse_through() {
     assert!(text.starts_with("data: {\"echo\""), "{text}");
     assert!(text.trim_end().ends_with("data: [DONE]"), "{text}");
 }
+
+#[tokio::test]
+async fn anthropic_messages_relay_to_llama_servers_own_endpoints() {
+    let (state, _tmp) = state_with_fake_backend(&[("hf.co_Org_Model-7B.gguf", 8)]);
+    for path in ["/v1/messages", "/v1/messages/count_tokens"] {
+        let (status, body) = call(
+            state.clone(),
+            "POST",
+            path,
+            Some(json!({ "model": "hf.co/Org/Model-7B:Q4_K_M", "max_tokens": 16, "messages": [{ "role": "user", "content": "hi" }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body["path"], path);
+        assert_eq!(body["echo"]["model"], "hf.co_Org_Model-7B");
+        assert_eq!(body["echo"]["max_tokens"], 16);
+    }
+}
+
+#[tokio::test]
+async fn anthropic_messages_errors_use_anthropics_shape() {
+    let (state, _tmp) = state_with_models(&[]);
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/v1/messages",
+        Some(json!({ "messages": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+
+    let (status, body) = call(
+        state,
+        "POST",
+        "/v1/messages",
+        Some(json!({ "model": "nope", "messages": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["type"], "not_found_error");
+    assert!(body["error"]["message"].as_str().unwrap().contains("nope"));
+}

@@ -23,6 +23,8 @@ use tokio::task::JoinHandle;
 use app::{Action, App, Msg};
 use client::Client;
 
+use crate::launch;
+
 /// How often the key reader checks whether it is paused.
 const READER_TICK: Duration = Duration::from_millis(50);
 
@@ -125,23 +127,28 @@ async fn event_loop(terminal: &mut DefaultTerminal, client: Client) -> Result<()
                     let _ = tx.send(Msg::ChatDone(id, result.map_err(|e| format!("{e:#}"))));
                 }));
             }
-            Action::Teleia(model) => {
+            Action::Launch(agent, model) => {
                 paused.store(true, Ordering::SeqCst);
-                // Let the reader leave its current poll before teleia starts.
+                // Let the reader leave its current poll before the agent starts.
                 tokio::time::sleep(READER_TICK * 2).await;
                 ratatui::restore();
-                let status = teleia_command(client.base(), &model)
-                    .status()
-                    .await
-                    .map_err(|e| match e.kind() {
-                        std::io::ErrorKind::NotFound => "teleia is not on PATH".to_string(),
-                        _ => e.to_string(),
-                    });
+                let status = tokio::process::Command::from(launch::command(
+                    agent,
+                    client.base(),
+                    &model,
+                    &[],
+                ))
+                .status()
+                .await
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => format!("{} is not on PATH", agent.program()),
+                    _ => e.to_string(),
+                });
                 enable_raw_mode()?;
                 std::io::stdout().execute(EnterAlternateScreen)?;
                 terminal.clear()?;
                 paused.store(false, Ordering::SeqCst);
-                app.teleia_finished(status);
+                app.launch_finished(agent, status);
                 refresh.notify_one();
             }
             Action::CancelChat => {
@@ -157,20 +164,6 @@ async fn event_loop(terminal: &mut DefaultTerminal, client: Client) -> Result<()
         task.abort();
     }
     Ok(())
-}
-
-/// `teleia` on `model`, aimed at this ogre server's OpenAI-compatible relay.
-/// `--no-pull` because teleia's pull pre-flight is Ollama-only.
-fn teleia_command(base: &str, model: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new("teleia");
-    cmd.args([
-        "--model",
-        model,
-        "--base-url",
-        &format!("{base}/v1"),
-        "--no-pull",
-    ]);
-    cmd
 }
 
 /// Fetch models and loaded models now, then every [`POLL_EVERY`] or whenever
@@ -190,28 +183,5 @@ async fn poll(client: Client, tx: mpsc::UnboundedSender<Msg>, refresh: Arc<Notif
             () = tokio::time::sleep(POLL_EVERY) => {}
             () = refresh.notified() => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn teleia_targets_this_servers_v1_relay() {
-        let cmd = teleia_command("http://127.0.0.1:11435", "qwen-7b");
-        let cmd = cmd.as_std();
-        assert_eq!(cmd.get_program(), "teleia");
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(
-            args,
-            [
-                "--model",
-                "qwen-7b",
-                "--base-url",
-                "http://127.0.0.1:11435/v1",
-                "--no-pull"
-            ]
-        );
     }
 }

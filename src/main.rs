@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 use futures_util::StreamExt;
 use ogre::backend::LlamaBackend;
 use ogre::config::{default_models_dir, Config};
+use ogre::launch::{self, Agent};
 use ogre::models::{self, ModelStore};
 use ogre::pull;
 use ogre::server::{app, AppState};
@@ -88,6 +89,25 @@ enum Cmd {
         #[arg(long, env = "OGRE_PORT", default_value_t = 11435)]
         port: u16,
     },
+    /// Start a coding agent on a model, pointed at a running `ogre serve`:
+    /// teleia over the OpenAI `/v1` relay, Claude Code over the Anthropic
+    /// `/v1/messages` relay. Arguments after `--` go to the agent.
+    Launch {
+        /// The agent to start.
+        #[arg(value_enum)]
+        agent: Agent,
+        /// Model name to run it on.
+        model: String,
+        /// Host of the running server.
+        #[arg(long, env = "OGRE_HOST", default_value = "127.0.0.1")]
+        host: String,
+        /// Port of the running server.
+        #[arg(long, env = "OGRE_PORT", default_value_t = 11435)]
+        port: u16,
+        /// Extra arguments for the agent (after `--`).
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
     /// Chat with a model interactively (talks to a running `ogre serve`).
     Run {
         /// Model name to chat with.
@@ -153,6 +173,13 @@ async fn main() -> Result<()> {
         }
         Cmd::Tui { host, port } => ogre::tui::run(&host, port).await,
         Cmd::Run { model, host, port } => run_cli(&host, port, &model).await,
+        Cmd::Launch {
+            agent,
+            model,
+            host,
+            port,
+            args,
+        } => launch_cli(agent, &host, port, &model, &args, &store),
     }
 }
 
@@ -233,6 +260,30 @@ async fn run_cli(host: &str, port: u16, model: &str) -> Result<()> {
         messages.push(json!({ "role": "assistant", "content": assistant }));
     }
     Ok(())
+}
+
+/// `ogre launch`: check the model is installed, then run the agent on it and
+/// exit with its status.
+fn launch_cli(
+    agent: Agent,
+    host: &str,
+    port: u16,
+    model: &str,
+    args: &[String],
+    store: &ModelStore,
+) -> Result<()> {
+    let Some(entry) = store.resolve(model) else {
+        anyhow::bail!("model '{model}' not found (see `ogre list`)");
+    };
+    let base = format!("http://{host}:{port}");
+    let program = agent.program();
+    let status = launch::command(agent, &base, &entry.name, args)
+        .status()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => anyhow::anyhow!("{program} is not on PATH"),
+            _ => anyhow::anyhow!("couldn't start {program}: {e}"),
+        })?;
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 async fn serve(config: Config, store: ModelStore) -> Result<()> {

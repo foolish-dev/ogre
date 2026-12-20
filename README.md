@@ -60,6 +60,10 @@ ogre serve            # 127.0.0.1:11435
 
 # Open the dashboard (in another terminal)
 ogre
+
+# Start a coding agent on a model
+ogre launch teleia qwen2.5-7b-instruct-q4_k_m
+ogre launch claude qwen2.5-7b-instruct-q4_k_m -- --continue
 ```
 
 | Subcommand | Purpose |
@@ -70,6 +74,15 @@ ogre
 | `list` | List installed models. |
 | `rm <name>` | Remove an installed model. |
 | `run <model>` | Chat interactively with a model on a running server. |
+| `launch <teleia\|claude> <model> [-- args]` | Start a coding agent on a model, aimed at a running server; `args` go to the agent. |
+
+`launch teleia` runs `teleia --model <name> --base-url http://<host>:<port>/v1
+--no-pull` (the OpenAI relay). `launch claude` runs [Claude Code](https://claude.com/claude-code)
+against the Anthropic relay: `ANTHROPIC_BASE_URL` is the server, every model tier
+(`ANTHROPIC_MODEL`, the small/fast model, the Opus/Sonnet/Haiku aliases and the
+subagent model) is the chosen model, `ANTHROPIC_AUTH_TOKEN` is a placeholder and
+`ANTHROPIC_API_KEY` is blanked so a real key is never sent to the local server.
+Claude Code's system prompt is long, so expect a slow first turn on CPU.
 
 Models live in `$OGRE_MODELS` (default `~/.ogre/models`); a model's name is its
 GGUF file stem.
@@ -82,14 +95,14 @@ against any ogre server `--host`/`--port` point it at.
 
 | Tab | What it does | Keys |
 | --- | --- | --- |
-| **1 Models** | Installed models with size, quant and params; loaded ones marked. | `↑↓`/`jk` select · `enter` chat · `t` teleia · `p` pull · `d` delete · `r` refresh |
+| **1 Models** | Installed models with size, quant and params; loaded ones marked. | `↑↓`/`jk` select · `enter` chat · `t` teleia · `c` claude · `p` pull · `d` delete · `r` refresh |
 | **2 Running** | Models with a live `llama-server` (from `/api/ps`). | `r` refresh |
 | **3 Chat** | Streaming chat with the selected model, kept as a conversation. | `enter` send · `esc` stop · `pgup`/`pgdn` scroll · `ctrl-l` new |
 
 `t` hands the terminal to [teleia](https://github.com/foolish-dev/teleia), the
-coding agent, on the selected model, aimed at this server's `/v1` relay
-(`teleia --model <name> --base-url http://<host>:<port>/v1 --no-pull`). Quit
-teleia to come back to the dashboard. teleia must be on `PATH`.
+coding agent, on the selected model, and `c` to Claude Code — each exactly as
+`ogre launch` starts it. Quit the agent to come back to the dashboard. The agent
+must be on `PATH`.
 
 `p` takes `<hf-repo> <file.gguf> [local-name]` and shows the download as a
 progress bar. `tab`/`shift-tab` switch tabs everywhere; `q` quits outside Chat,
@@ -122,8 +135,9 @@ stream as Ollama-style NDJSON chunks.
 
 Implemented endpoints: `GET /`, `GET /api/version`, `GET /api/tags`,
 `POST /api/show`, `GET /api/ps`, `POST /api/generate`, `POST /api/chat`,
-`POST /api/pull`, `DELETE /api/delete`, and the OpenAI-compatible
-`POST /v1/chat/completions`.
+`POST /api/pull`, `DELETE /api/delete`, the OpenAI-compatible
+`POST /v1/chat/completions`, and the Anthropic-compatible `POST /v1/messages`
+and `POST /v1/messages/count_tokens`.
 
 `/v1/chat/completions` is relayed verbatim to the model's `llama-server` (only
 `model` is rewritten to the store name), so tool calling (`tools`,
@@ -131,6 +145,12 @@ Implemented endpoints: `GET /`, `GET /api/version`, `GET /api/tags`,
 llama.cpp. OpenAI-API agents such as teleia can point their base URL at
 `http://127.0.0.1:11435/v1`. Errors use OpenAI's `{"error": {"message", "type"}}`
 shape. The Ollama-style `/api/chat` does not support tools.
+
+`/v1/messages` and `/v1/messages/count_tokens` are relayed the same way to
+llama-server's own Anthropic Messages endpoints, so Anthropic-API clients such
+as Claude Code can set `ANTHROPIC_BASE_URL=http://127.0.0.1:11435` (see
+`ogre launch claude`). Errors use Anthropic's
+`{"type": "error", "error": {"type", "message"}}` shape.
 
 ### Differences from Ollama (by design)
 
